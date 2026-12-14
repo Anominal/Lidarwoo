@@ -1,0 +1,45 @@
+name: Build iPhone LiDAR IPA
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: PrismScan-iOS
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        working-directory: PrismScan-iOS
+        run: |
+          xcodebuild \
+            -project PrismScan.xcodeproj \
+            -scheme PrismScan \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/build"
+
+      - name: Package IPA for Sideloadly / AltStore
+        working-directory: PrismScan-iOS
+        run: |
+          mkdir -p Payload
+          cp -r build/PrismScan.app Payload/
+          zip -r ../PrismScan-unsigned.ipa Payload
+
+      - name: Upload PrismScan-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrismScan-iOS-LiDAR-IPA
+          path: PrismScan-unsigned.ipa
