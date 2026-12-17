@@ -1,7 +1,8 @@
 import SwiftUI
 
 enum ScanMode: String, CaseIterable, Identifiable {
-    case smallObject = "Small Object"
+    case turntable = "Turntable"
+    case walkAround = "Walk-Around"
     case roomLidar = "Room LiDAR"
     var id: String { rawValue }
 }
@@ -17,21 +18,29 @@ struct PrismScanApp: App {
 }
 
 struct ContentView: View {
-    @State private var scanMode: ScanMode = .smallObject
+    @State private var scanMode: ScanMode = .turntable
+    @StateObject private var turntableScanner = TurntableCaptureController()
     @StateObject private var objectScanner = ObjectCaptureController()
     @StateObject private var lidarScanner = LidarScanController()
     @State private var showExportSheet = false
+    @State private var showUsageGuide = false
 
     var body: some View {
         ZStack(alignment: .top) {
             // Active Camera / 3D Scanner Viewport
             Group {
-                if scanMode == .smallObject {
+                switch scanMode {
+                case .turntable:
+                    TurntableScannerView(
+                        controller: turntableScanner,
+                        onOpenExport: { showExportSheet = true }
+                    )
+                case .walkAround:
                     ObjectCaptureScannerView(
                         controller: objectScanner,
                         onOpenExport: { showExportSheet = true }
                     )
-                } else {
+                case .roomLidar:
                     RoomLidarScannerView(
                         scanner: lidarScanner,
                         onOpenExport: {
@@ -44,11 +53,21 @@ struct ContentView: View {
 
             // Unified Top Mode Switcher Bar
             VStack(spacing: 8) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Text("PrismScan")
                         .font(.headline)
 
                     Spacer()
+
+                    Button {
+                        showUsageGuide = true
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .font(.body)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Usage Guide")
 
                     if scanMode == .roomLidar {
                         Button("Export") {
@@ -58,7 +77,13 @@ struct ContentView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .disabled(lidarScanner.filteredTriangleCount == 0)
-                    } else if objectScanner.completedModelURL != nil {
+                    } else if scanMode == .turntable && turntableScanner.completedModelURL != nil {
+                        Button("Export") {
+                            showExportSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    } else if scanMode == .walkAround && objectScanner.completedModelURL != nil {
                         Button("Export") {
                             showExportSheet = true
                         }
@@ -82,22 +107,43 @@ struct ContentView: View {
             .padding(.top, 8)
         }
         .onChange(of: scanMode) { _, nextMode in
-            if nextMode == .smallObject {
+            switch nextMode {
+            case .turntable:
+                objectScanner.cancelAll()
+                lidarScanner.pauseScanning()
+                if !turntableScanner.isReconstructing && turntableScanner.completedModelURL == nil {
+                    turntableScanner.prepareAndStartCamera()
+                }
+            case .walkAround:
+                turntableScanner.stopCameraAndTimers()
                 lidarScanner.pauseScanning()
                 if objectScanner.session == nil && !objectScanner.isReconstructing && objectScanner.completedModelURL == nil {
                     objectScanner.startNewSession()
                 }
-            } else {
+            case .roomLidar:
+                turntableScanner.stopCameraAndTimers()
                 objectScanner.cancelAll()
                 lidarScanner.startScanning()
             }
         }
+        .sheet(isPresented: $showUsageGuide) {
+            UsageGuideSheet()
+        }
         .sheet(isPresented: $showExportSheet) {
-            if scanMode == .smallObject, let url = objectScanner.completedModelURL {
+            if scanMode == .turntable, let url = turntableScanner.completedModelURL {
                 ExportShareView(
                     source: .objectCapture(
                         url: url,
-                        stats: objectScanner.modelStats
+                        stats: turntableScanner.modelStats,
+                        modeLabel: "Turntable (Spin + Auto-Mask)"
+                    )
+                )
+            } else if scanMode == .walkAround, let url = objectScanner.completedModelURL {
+                ExportShareView(
+                    source: .objectCapture(
+                        url: url,
+                        stats: objectScanner.modelStats,
+                        modeLabel: "Walk-Around Object Capture"
                     )
                 )
             } else {
@@ -223,6 +269,47 @@ struct RoomLidarScannerView: View {
             .clipShape(RoundedRectangle(cornerRadius: 22))
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
+        }
+    }
+}
+
+struct UsageGuideSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("1. Turntable Mode (Spin the Item)") {
+                    Label("Best for small/medium items you can spin in place against a plain backdrop.", systemImage: "arrow.triangle.2.circlepath.camera")
+                    Label("Tap the item, lower the EV slider slightly if highlights clip, then tap the Lock icon to freeze focus and lighting.", systemImage: "lock.fill")
+                    Label("Keep Auto-Mask ON (check the bottom-left cutout thumbnail). Tap Auto-Spin or snap manually every ~10° for 36–60 shots across 2–3 heights.", systemImage: "camera.aperture")
+                    Label("Tap Build 3D to reconstruct on-device, OR tap PC Kit to send a masked ZIP to your Windows RTX PC for ultra-detailed meshes.", systemImage: "desktopcomputer")
+                }
+
+                Section("2. Walk-Around Mode (Move Around Item)") {
+                    Label("Best when you have space to walk 360° around a stationary item.", systemImage: "figure.walk")
+                    Label("Tap Detect Object Box and drag the 3D box corners tightly around ONLY your item to exclude the table and walls.", systemImage: "viewfinder")
+                    Label("Tap Snap Edge for extra close-up detail on thin rims, check 3D Dots mid-scan for gaps, and use High Angle or Flip Object before Build 3D.", systemImage: "cube.fill")
+                }
+
+                Section("3. Room LiDAR Mode (Large Objects & Spaces)") {
+                    Label("Fast live LiDAR meshing for large furniture or rooms.", systemImage: "dot.radiowaves.left.and.right")
+                    Label("Tap an object in view to drop a cyan Focus Zone sphere, dial in the Crop slider, and toggle Hide Floor/Walls or Hide Tables/Seats.", systemImage: "scope")
+                }
+
+                Section("4. Quick Tips for Sharp Results") {
+                    Label("Use bright, soft, shadow-free lighting—avoid harsh overhead glare.", systemImage: "sun.max.fill")
+                    Label("Glossy, transparent, or solid featureless items scan much cleaner with matte spray, light dry-shampoo dusting, or tiny painter's tape dots.", systemImage: "sparkles")
+                    Label("In Refine & Export, keep Remove Floating Noise ON and Thin-Wall Smooth at 1–2 passes for clean 3D-printer STL files.", systemImage: "slider.horizontal.3")
+                }
+            }
+            .navigationTitle("How to Use PrismScan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum ScanExportSource {
-    case objectCapture(url: URL, stats: MeshInspectionStats)
+    case objectCapture(url: URL, stats: MeshInspectionStats, modeLabel: String = "Small Object (Isolated)")
     case roomLidar(controller: LidarScanController)
 }
 
@@ -98,8 +98,8 @@ struct ExportShareView: View {
 
                 Section("Scan Measurements") {
                     switch source {
-                    case .objectCapture(_, let stats):
-                        LabeledContent("Mode", value: "Small Object (Isolated)")
+                    case .objectCapture(_, let stats, let modeLabel):
+                        LabeledContent("Mode", value: modeLabel)
                         LabeledContent("Size (W × D × H)", value: stats.formattedDimensionsMM)
                         LabeledContent("Triangles", value: stats.triangles.formatted())
                         LabeledContent("Vertices", value: stats.vertices.formatted())
@@ -164,7 +164,7 @@ struct ExportShareView: View {
 
         let currentOptions = options
         switch source {
-        case .objectCapture(let url, _):
+        case .objectCapture(let url, _, _):
             Task {
                 do {
                     let resultURL = try LidarMeshExporter.export(usdzURL: url, options: currentOptions)

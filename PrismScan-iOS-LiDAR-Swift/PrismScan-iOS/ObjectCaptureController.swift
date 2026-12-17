@@ -14,8 +14,11 @@ final class ObjectCaptureController: ObservableObject {
 
     /// High feature sensitivity extracts finer landmarks on thin walls & smooth small objects
     @Published var highFeatureSensitivity: Bool = true
+    /// Area / Complex mode disables aggressive foreground masking for larger multi-part setups
+    @Published var captureAreaMode: Bool = false
     /// Toggle live 3D point cloud inspection mid-capture to check for gaps on thin edges
     @Published var showPointCloudOverlay: Bool = false
+    @Published var lastCapturedShotCount: Int = 0
 
     var modelTriangleCount: Int { modelStats.triangles }
     var modelVertexCount: Int { modelStats.vertices }
@@ -25,7 +28,7 @@ final class ObjectCaptureController: ObservableObject {
     private var photogrammetrySession: PhotogrammetrySession?
 
     private var scanFolderURL: URL?
-    private var imagesDirURL: URL?
+    private(set) var imagesDirURL: URL?
     private var checkpointsDirURL: URL?
     private var outputModelURL: URL?
 
@@ -112,6 +115,7 @@ final class ObjectCaptureController: ObservableObject {
         }
 
         // Release capture session first to free camera + GPU memory on iPhone
+        lastCapturedShotCount = session?.numberOfShotsTaken ?? lastCapturedShotCount
         stateMonitorTask?.cancel()
         stateMonitorTask = nil
         session = nil
@@ -122,13 +126,14 @@ final class ObjectCaptureController: ObservableObject {
         errorMessage = nil
 
         let useHighSensitivity = highFeatureSensitivity
+        let useAreaMode = captureAreaMode
 
         reconstructionTask = Task { [weak self] in
             guard let self else { return }
             do {
                 var photoConfig = PhotogrammetrySession.Configuration()
                 photoConfig.checkpointDirectory = checkpointsDir
-                photoConfig.isObjectMaskingEnabled = true
+                photoConfig.isObjectMaskingEnabled = !useAreaMode
                 photoConfig.featureSensitivity = useHighSensitivity ? .high : .normal
                 photoConfig.sampleOrdering = .unordered
 
@@ -182,6 +187,7 @@ final class ObjectCaptureController: ObservableObject {
 struct ObjectCaptureScannerView: View {
     @ObservedObject var controller: ObjectCaptureController
     var onOpenExport: () -> Void
+    @State private var showPCKitSheet = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -200,6 +206,14 @@ struct ObjectCaptureScannerView: View {
         .onAppear {
             if controller.session == nil && !controller.isReconstructing && controller.completedModelURL == nil {
                 controller.startNewSession()
+            }
+        }
+        .sheet(isPresented: $showPCKitSheet) {
+            if let dir = controller.imagesDirURL {
+                PCPhotoKitExportSheet(
+                    imagesDirectory: dir,
+                    photoCount: max(1, controller.lastCapturedShotCount)
+                )
             }
         }
     }
@@ -269,9 +283,21 @@ struct ObjectCaptureScannerView: View {
 
         case .ready:
             VStack(spacing: 8) {
-                Toggle("High Detail Sensitivity (Thin Walls & Small Parts)", isOn: $controller.highFeatureSensitivity)
-                    .font(.caption.weight(.medium))
-                    .tint(.blue)
+                HStack(spacing: 8) {
+                    Toggle("High Detail", isOn: $controller.highFeatureSensitivity)
+                        .toggleStyle(.button)
+                        .controlSize(.mini)
+                        .font(.caption2.weight(.semibold))
+                        .tint(.blue)
+
+                    Toggle("Area / Complex", isOn: $controller.captureAreaMode)
+                        .toggleStyle(.button)
+                        .controlSize(.mini)
+                        .font(.caption2.weight(.semibold))
+                        .tint(.purple)
+
+                    Spacer()
+                }
 
                 Button {
                     _ = session.startDetecting()
@@ -481,15 +507,25 @@ struct ObjectCaptureScannerView: View {
                     Spacer()
                 }
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button {
                         controller.startNewSession()
                     } label: {
-                        Label("New Scan", systemImage: "arrow.counterclockwise")
-                            .frame(height: 46)
-                            .padding(.horizontal, 12)
+                        Image(systemName: "arrow.counterclockwise")
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.bordered)
+
+                    Button {
+                        showPCKitSheet = true
+                    } label: {
+                        Label("PC Kit", systemImage: "desktopcomputer")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(height: 46)
+                            .padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.purple)
 
                     Button {
                         onOpenExport()
